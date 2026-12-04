@@ -1,5 +1,11 @@
 # nod [![Build Status]][actions] [![Latest Version]][crates.io] [![Api Rustdoc]][rustdoc] ![Rust Version]
 
+> **This fork (Flankrat/nod, `user-keys` branch) has no Wii common keys built in.** The
+> application supplies them at runtime: `nod::disc::wii::set_common_key` in Rust, or
+> `nod_set_common_key` in the C API (`nod-ffi/include/nod.h`). Opening a Wii disc image
+> whose key hasn't been supplied fails with an error naming the missing key. GameCube discs
+> need no key. Everything else is upstream nod (encounter/nod) at v2.0.0-alpha.12.
+
 [Build Status]: https://github.com/encounter/nod/actions/workflows/build.yaml/badge.svg
 [actions]: https://github.com/encounter/nod/actions
 [Latest Version]: https://img.shields.io/crates/v/nod.svg

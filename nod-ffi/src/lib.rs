@@ -86,6 +86,34 @@ macro_rules! check_handle_mut {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nod_error_message() -> *const c_char { error::last_error_message() }
 
+/// Supplies (or, with a null `key`, clears) one of the Wii common keys used to decrypt Wii
+/// discs. None are built into the library: opening a Wii disc image whose key has not been
+/// supplied fails, and `nod_error_message` names the missing key.
+///
+/// `debug`: false for retail consoles' keys, true for development consoles'. `index`: the
+/// ticket's common key index (0 = Wii, 1 = Korean Wii, 2 = vWii). `key`: 16 bytes, or null.
+/// Applies to every disc opened afterwards, on any thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nod_set_common_key(debug: bool, index: u8, key: *const u8) -> NodResult {
+    clear_last_error();
+    let key = if key.is_null() {
+        None
+    } else {
+        let mut k = [0u8; 16];
+        unsafe { std::ptr::copy_nonoverlapping(key, k.as_mut_ptr(), 16) };
+        Some(k)
+    };
+    let set = if debug {
+        nod::disc::wii::CommonKeySet::Debug
+    } else {
+        nod::disc::wii::CommonKeySet::Retail
+    };
+    match nod::disc::wii::set_common_key(set, index, key) {
+        Ok(()) => NodResult::Ok,
+        Err(e) => set_error_from_nod(e),
+    }
+}
+
 /// Opens a disc image from a file path.
 ///
 /// `options` may be null to use defaults.

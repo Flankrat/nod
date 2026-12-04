@@ -46,27 +46,60 @@ pub const REGION_OFFSET: u64 = 0x4E000;
 
 // ppki (Retail)
 pub(crate) const RVL_CERT_ISSUER_PPKI_TICKET: &str = "Root-CA00000001-XS00000003";
-#[rustfmt::skip]
-pub(crate) static RETAIL_COMMON_KEYS: [KeyBytes; 3] = [
-    /* RVL_KEY_RETAIL */
-    [0xeb, 0xe4, 0x2a, 0x22, 0x5e, 0x85, 0x93, 0xe4, 0x48, 0xd9, 0xc5, 0x45, 0x73, 0x81, 0xaa, 0xf7],
-    /* RVL_KEY_KOREAN */
-    [0x63, 0xb8, 0x2b, 0xb4, 0xf4, 0x61, 0x4e, 0x2e, 0x13, 0xf2, 0xfe, 0xfb, 0xba, 0x4c, 0x9b, 0x7e],
-    /* vWii_KEY_RETAIL */
-    [0x30, 0xbf, 0xc7, 0x6e, 0x7c, 0x19, 0xaf, 0xbb, 0x23, 0x16, 0x33, 0x30, 0xce, 0xd7, 0xc2, 0x8d],
-];
-
 // dpki (Debug)
 pub(crate) const RVL_CERT_ISSUER_DPKI_TICKET: &str = "Root-CA00000002-XS00000006";
-#[rustfmt::skip]
-pub(crate) static DEBUG_COMMON_KEYS: [KeyBytes; 3] = [
-    /* RVL_KEY_DEBUG */
-    [0xa1, 0x60, 0x4a, 0x6a, 0x71, 0x23, 0xb5, 0x29, 0xae, 0x8b, 0xec, 0x32, 0xc8, 0x16, 0xfc, 0xaa],
-    /* RVL_KEY_KOREAN_DEBUG */
-    [0x67, 0x45, 0x8b, 0x6b, 0xc6, 0x23, 0x7b, 0x32, 0x69, 0x98, 0x3c, 0x64, 0x73, 0x48, 0x33, 0x66],
-    /* vWii_KEY_DEBUG */
-    [0x2f, 0x5c, 0x1b, 0x29, 0x44, 0xe7, 0xfd, 0x6f, 0xc3, 0x97, 0x96, 0x4b, 0x05, 0x76, 0x91, 0xfa],
-];
+
+/// Which set of common keys a ticket's title key is encrypted with.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum CommonKeySet {
+    /// Retail consoles (ppki): index 0 = Wii, 1 = Korean Wii, 2 = vWii
+    Retail,
+    /// Development consoles (dpki), same indices
+    Debug,
+}
+
+/// The common keys the application supplied (`set_common_key`). None are built into this
+/// library: without the right one, opening a Wii disc image fails with an error that says
+/// which key is missing.
+static COMMON_KEYS: std::sync::RwLock<[[Option<KeyBytes>; 3]; 2]> =
+    std::sync::RwLock::new([[None; 3]; 2]);
+
+fn key_set_row(set: CommonKeySet) -> usize {
+    match set {
+        CommonKeySet::Retail => 0,
+        CommonKeySet::Debug => 1,
+    }
+}
+
+/// Supplies (or, with `None`, clears) one of the Wii common keys used to decrypt the title
+/// keys of Wii discs. `index` is the ticket's common key index (0 = Wii, 1 = Korean Wii,
+/// 2 = vWii). Applies to every disc opened afterwards.
+pub fn set_common_key(set: CommonKeySet, index: u8, key: Option<KeyBytes>) -> Result<()> {
+    let mut keys =
+        COMMON_KEYS.write().map_err(|_| Error::Other("common key lock poisoned".into()))?;
+    let slot = keys[key_set_row(set)]
+        .get_mut(index as usize)
+        .ok_or_else(|| Error::Other(format!("unknown common key index {index}")))?;
+    *slot = key;
+    Ok(())
+}
+
+/// The supplied common key for a ticket, or an error naming the one that is missing.
+fn common_key(set: CommonKeySet, index: u8) -> Result<KeyBytes> {
+    let keys = COMMON_KEYS.read().map_err(|_| Error::Other("common key lock poisoned".into()))?;
+    let slot = keys[key_set_row(set)]
+        .get(index as usize)
+        .ok_or_else(|| Error::DiscFormat(format!("unknown common key index {index}")))?;
+    slot.ok_or_else(|| {
+        let name = match (set, index) {
+            (CommonKeySet::Retail, 0) => "Wii common key",
+            (CommonKeySet::Retail, 1) => "Korean Wii common key",
+            (CommonKeySet::Retail, _) => "vWii common key",
+            (CommonKeySet::Debug, _) => "Wii development common key",
+        };
+        Error::Other(format!("the {name} is needed to decrypt this disc and has not been supplied"))
+    })
+}
 
 #[derive(Debug, PartialEq, FromBytes, IntoBytes, Immutable, KnownLayout)]
 #[repr(C, align(4))]
@@ -171,9 +204,9 @@ impl Ticket {
         iv[..8].copy_from_slice(&self.title_id);
         let cert_issuer_ticket =
             CStr::from_bytes_until_nul(&self.sig_issuer).ok().and_then(|c| c.to_str().ok());
-        let common_keys = match cert_issuer_ticket {
-            Some(RVL_CERT_ISSUER_PPKI_TICKET) => &RETAIL_COMMON_KEYS,
-            Some(RVL_CERT_ISSUER_DPKI_TICKET) => &DEBUG_COMMON_KEYS,
+        let key_set = match cert_issuer_ticket {
+            Some(RVL_CERT_ISSUER_PPKI_TICKET) => CommonKeySet::Retail,
+            Some(RVL_CERT_ISSUER_DPKI_TICKET) => CommonKeySet::Debug,
             Some(v) => {
                 return Err(Error::DiscFormat(format!("unknown certificate issuer {:?}", v)));
             }
@@ -181,11 +214,9 @@ impl Ticket {
                 return Err(Error::DiscFormat("failed to parse certificate issuer".to_string()));
             }
         };
-        let common_key = common_keys.get(self.common_key_idx as usize).ok_or(Error::DiscFormat(
-            format!("unknown common key index {}", self.common_key_idx),
-        ))?;
+        let common_key = common_key(key_set, self.common_key_idx)?;
         let mut title_key = self.title_key;
-        aes_cbc_decrypt(common_key, &iv, &mut title_key);
+        aes_cbc_decrypt(&common_key, &iv, &mut title_key);
         Ok(title_key)
     }
 }
